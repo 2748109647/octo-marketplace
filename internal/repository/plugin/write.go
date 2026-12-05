@@ -224,7 +224,7 @@ func insertPlugin(ctx context.Context, tx *sql.Tx, now interface{}, p model.Plug
 		return err
 	}
 	if nameKey != nil && !p.IsEmbedded {
-		if err := rejectPluginNameCollision(ctx, tx, p, nameKey.(string), nameScope); err != nil {
+		if err := rejectPluginNameCollision(ctx, tx, p, nameKey.(string), nameScope, true); err != nil {
 			return err
 		}
 	}
@@ -551,7 +551,7 @@ func (r *Repo) RebuildGraph(ctx context.Context, scope Scope, top Mutation, newC
 	// Historical rows with NULL keys are absent from both uniqueness indexes.
 	// Check their draft/released names under the same transaction as the write.
 	if nameKey != nil && !before.IsEmbedded {
-		if err = rejectPluginNameCollision(ctx, tx, topPlugin, nameKey.(string), nameScope); err != nil {
+		if err = rejectPluginNameCollision(ctx, tx, topPlugin, nameKey.(string), nameScope, true); err != nil {
 			return nil, err
 		}
 	}
@@ -828,14 +828,29 @@ func (r *Repo) updateInTx(ctx context.Context, tx *sql.Tx, scope Scope, m Mutati
 	if resetListing {
 		listingReset = `listing_state='draft',`
 	}
-	nameKey, nameScope, nameErr := pluginNameColumns(p.Name, p.Type, p.SpaceID)
+	// The UPDATE never writes space_id: the row stays in the Space it was locked
+	// in, so the name scope must come from that persisted Space. Taking it from
+	// the caller's copy lets an edit whose SpaceID is stale or cleared move the
+	// reservation into another scope while space_id stays put, which both 409s
+	// against an unrelated same-named row and corrupts the reservation ledger.
+	nameKey, nameScope, nameErr := pluginNameColumns(p.Name, p.Type, before.SpaceID)
 	if nameErr != nil {
 		return nil, nameErr
 	}
-	// Historical rows with NULL keys are absent from both uniqueness indexes.
-	// Check their draft/released names under the same transaction as the write.
+	// Historical rows with NULL keys are absent from both uniqueness indexes, so
+	// their draft/released names are checked under the same transaction as the
+	// write. A row keeping its own name is not taking a name, though: re-running
+	// the cross-Space rule would make a Space row that predates a same-spelling
+	// published global row permanently unsaveable (issue #175). Renames still
+	// check, and the unique index still rejects a key another row owns.
+	nameChanged := true
+	if nameKey != nil {
+		if prior, err := model.NormalizePluginName(before.Name); err == nil {
+			nameChanged = prior != nameKey.(string)
+		}
+	}
 	if nameKey != nil && !before.IsEmbedded {
-		if err = rejectPluginNameCollision(ctx, tx, p, nameKey.(string), nameScope); err != nil {
+		if err = rejectPluginNameCollision(ctx, tx, p, nameKey.(string), nameScope, nameChanged); err != nil {
 			return nil, err
 		}
 	}

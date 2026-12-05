@@ -143,9 +143,17 @@ func (s *Service) adminEffectiveWrite(ctx context.Context, caller Caller, plugin
 		return nil, nil, err
 	}
 	// System rows live outside the Space model (space_id=NULL); system admin
-	// rows stay in the empty global Space.
+	// rows stay in the empty global Space. An UPDATE never moves a row between
+	// Spaces — the SQL below does not touch space_id — so keep the persisted
+	// Space instead of nil-ing it. name_scope is derived from this field, and
+	// flattening a Space connector to the global scope would collide with a
+	// same-named system connector and strand the row mid-scope (issue #175).
 	if req.Type == model.PluginTypeConnector {
-		p.SpaceID = nil
+		if len(resources) > 0 && resources[0] != nil {
+			p.SpaceID = resources[0].SpaceID
+		} else {
+			p.SpaceID = nil
+		}
 	}
 	// The marketplace-admin surface has no draft or review step — an admin create
 	// IS the publish, which is why it also auto-attaches a visible default

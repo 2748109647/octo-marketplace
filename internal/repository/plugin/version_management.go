@@ -190,7 +190,7 @@ func (r *Repo) recordRelease(ctx context.Context, tx *sql.Tx, p *model.Plugin, v
 		return nameErr
 	}
 	if publishedKey != nil && !p.IsEmbedded {
-		if err := rejectPluginNameCollision(ctx, tx, *p, publishedKey.(string), nameScope); err != nil {
+		if err := rejectPluginNameCollision(ctx, tx, *p, publishedKey.(string), nameScope, true); err != nil {
 			return err
 		}
 	}

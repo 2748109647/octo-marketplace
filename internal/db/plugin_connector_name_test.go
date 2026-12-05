@@ -2,10 +2,13 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/Mininglamp-OSS/octo-marketplace/internal/model"
 	pluginrepo "github.com/Mininglamp-OSS/octo-marketplace/internal/repository/plugin"
+	pluginsvc "github.com/Mininglamp-OSS/octo-marketplace/internal/service/plugin"
 	"github.com/go-sql-driver/mysql"
 	migrate "github.com/rubenv/sql-migrate"
 )
@@ -84,5 +87,50 @@ func TestConnectorNameMigrationPreservesLegacyRows(t *testing.T) {
 	_, err = repo.Create(context.Background(), pluginrepo.Scope{CallerUID: "owner", SpaceID: "space-a"}, uploadNameMutation("legacy-collision", " legacy ", "connector", "space-a"))
 	if !errors.Is(err, pluginrepo.ErrNameTaken) {
 		t.Fatalf("legacy duplicate bypass: %v", err)
+	}
+}
+
+// An admin edit of a Space-scoped connector must keep the row's stored Space.
+// The UPDATE never writes space_id, so the scope it derives name_scope from is
+// the persisted one. Nil-ing the Space on edit (the connector branch in
+// adminEffectiveWrite) would move the row's name reservation into the global
+// scope: a connector created before a same-named system connector existed then
+// becomes unsaveable with 409 "display name already exists", and the row keeps
+// space_id='space-a' while claiming the global name scope (issue #175).
+func TestAdminConnectorEditKeepsSpaceScope(t *testing.T) {
+	database := reviewDB(t)
+	repo := pluginrepo.New(database)
+	svc := pluginsvc.New(repo)
+	ctx := context.Background()
+
+	write := func(name string, visibility model.PluginVisibility) pluginsvc.WriteRequest {
+		return pluginsvc.WriteRequest{
+			Name: name, Type: model.PluginTypeConnector, Visibility: visibility,
+			Manifest: json.RawMessage(`{"$schema":"cowork-plugin-manifest-2.0.json","plugin_name":"` + name + `","plugin_type":"connector","name":"shared-connector","description":"Scope fixture.","labels":[],"examples":[],"config":{}}`),
+			Package:  json.RawMessage(`{"$schema":"cowork-plugin-package-2.0.json","connector":{"type":"mcp","source":"connector.shared"},"attachments":[{"path":"mcp.json","content_type":"raw","mime_type":"application/json","raw_content":"{\"mcpServers\":{}}"}]}`),
+		}
+	}
+	owner := pluginsvc.Caller{UID: "owner", Name: "Owner", SpaceID: "space-a"}
+	space, err := svc.Create(ctx, owner, write("Shared", model.PluginVisibilitySpace))
+	if err != nil {
+		t.Fatalf("create Space connector: %v", err)
+	}
+	// The Space connector predates the system catalog entry of the same name;
+	// both are legal because a Space draft does not reserve the global namespace.
+	admin := pluginsvc.Caller{UID: "market-admin", Name: "Admin", IsSystemAdmin: true}
+	if _, err := svc.AdminCreate(ctx, admin, write("Shared", model.PluginVisibilitySystem)); err != nil {
+		t.Fatalf("create system connector: %v", err)
+	}
+
+	// Metadata-only admin save: same display name, no rename.
+	if _, err := svc.AdminUpdate(ctx, admin, space.Plugin.ID, write("Shared", model.PluginVisibilitySpace)); err != nil {
+		t.Fatalf("admin edit of a Space connector: %v", err)
+	}
+	var spaceID, nameScope string
+	if err := database.QueryRow(`SELECT COALESCE(space_id,''),name_scope FROM plugins WHERE plugin_id=?`, space.Plugin.ID).Scan(&spaceID, &nameScope); err != nil {
+		t.Fatal(err)
+	}
+	if spaceID != "space-a" || nameScope != "space-a" {
+		t.Fatalf("edited connector scope = space_id %q name_scope %q, want both %q", spaceID, nameScope, "space-a")
 	}
 }

@@ -699,7 +699,7 @@ func (r *Repo) ApproveReview(ctx context.Context, scope Scope, p ApproveReviewPa
 		return nil, nameErr
 	}
 	if nameKey != nil && !current.IsEmbedded {
-		if err := rejectPluginNameCollision(ctx, tx, *current, nameKey.(string), nameScope); err != nil {
+		if err := rejectPluginNameCollision(ctx, tx, *current, nameKey.(string), nameScope, true); err != nil {
 			return nil, err
 		}
 	}

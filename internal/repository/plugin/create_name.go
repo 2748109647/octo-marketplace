@@ -13,13 +13,23 @@ import (
 // against concurrent catalog changes; reservation indexes remain the final
 // guard for concurrent same-Space writes. Create, update and graph rebuilds
 // use this inside their write transaction before writing a standalone name.
-func rejectPluginNameCollision(ctx context.Context, tx *sql.Tx, p model.Plugin, wanted, scope string) error {
+//
+// crossScope controls the "published market name" arm. A save that keeps its
+// own name must not re-run it: a Space row may legally predate a same-spelling
+// global row published later, and re-validating would make that row permanently
+// unsaveable (issue #175). Taking a new name (create, rename, publish) still
+// enforces the whole rule.
+func rejectPluginNameCollision(ctx context.Context, tx *sql.Tx, p model.Plugin, wanted, scope string, crossScope bool) error {
+	visible := `COALESCE(p.space_id,'')=?`
+	args := []any{p.Type, p.ID, scope}
+	if crossScope {
+		visible += ` OR (p.status=1 AND p.visibility IN ('public','system') AND p.listing_state='published')`
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT p.plugin_name,
  COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v.manifest_json,'$.plugin_name')),''),p.name_key,p.published_name_key,p.space_id
  FROM plugins p LEFT JOIN plugin_versions v ON v.plugin_id=p.plugin_id AND v.version_id=p.published_version_id
  WHERE p.plugin_type=? AND p.is_embedded=0 AND p.deleted_at IS NULL AND p.plugin_id<>?
- AND (COALESCE(p.space_id,'')=? OR
- (p.status=1 AND p.visibility IN ('public','system') AND p.listing_state='published')) FOR UPDATE`, p.Type, p.ID, scope)
+ AND (`+visible+`) FOR UPDATE`, args...)
 	if err != nil {
 		return err
 	}
